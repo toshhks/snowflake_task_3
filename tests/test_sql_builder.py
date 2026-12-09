@@ -51,6 +51,8 @@ def test_ownership_revoke_and_future():
         "GRANT OWNERSHIP ON FUTURE TABLES IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME "
         "TO ROLE DEVELOPMENT;"
     ) in sql
+    assert "GRANT OWNERSHIP ON ALL PIPES" not in sql
+    assert "GRANT OWNERSHIP ON FUTURE PIPES" not in sql
     assert "COPY CURRENT GRANTS" not in sql
     assert "GRANT ALL" not in sql
     for line in sql.splitlines():
@@ -68,6 +70,8 @@ def test_readonly_privileges():
     assert "GRANT SELECT ON FUTURE STREAMS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
     assert "GRANT READ ON ALL STAGES IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
     assert "GRANT MONITOR ON ALL TASKS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
+    assert "GRANT MONITOR ON ALL PIPES" not in sql
+    assert "GRANT MONITOR ON FUTURE PIPES" not in sql
     assert "GRANT USAGE ON ALL FUNCTIONS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
     readonly_lines = [
         line

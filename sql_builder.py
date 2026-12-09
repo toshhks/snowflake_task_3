@@ -24,7 +24,8 @@ _OWNERSHIP_TYPES = (
     "TASKS",
     "FUNCTIONS",
     "PROCEDURES",
-    "PIPES",
+    # Snowflake rejects GRANT OWNERSHIP ON ALL PIPES: bulk grant on pipes is restricted.
+    # Pipe ownership stays with the source owner. The read-only role still does not get OPERATE.
     "ALERTS",
     "MASKING POLICIES",
     "ROW ACCESS POLICIES",
@@ -221,7 +222,8 @@ def readonly_statements(target_name: str, readonly_name: str) -> list[Statement]
             "The same stage READ for stages created after this clone.",
         )
     )
-    for object_type in ("TASKS", "PIPES", "DYNAMIC TABLES"):
+    # Bulk grants on pipes are restricted, including MONITOR, so pipes are omitted here.
+    for object_type in ("TASKS", "DYNAMIC TABLES"):
         statements.extend(
             _grant_all_and_future(
                 target_name,
