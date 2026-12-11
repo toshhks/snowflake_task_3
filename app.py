@@ -1,7 +1,13 @@
 import streamlit as st
 
 from snowflake_client import PreflightError, connect, execute_statements, list_databases, list_roles
-from sql_builder import IdentifierError, build_clone_script, build_statements, validate_names
+from sql_builder import (
+    IdentifierError,
+    build_clone_script,
+    build_statements,
+    developer_roles,
+    validate_names,
+)
 
 
 st.set_page_config(page_title="Snowflake DB Clone Tool", layout="centered")
@@ -50,25 +56,29 @@ if st.session_state.pop("refresh_requested", False) or "roles" not in st.session
 if st.session_state.conn_error:
     st.error(st.session_state.conn_error)
 
-roles = st.session_state.roles
-default_owner = "DEVELOPMENT" if "DEVELOPMENT" in roles else roles[0]
-if st.session_state.get("owner_role") not in roles:
-    st.session_state.owner_role = default_owner
+roles = developer_roles(st.session_state.roles)
+if roles:
+    default_owner = "DEVELOPMENT" if "DEVELOPMENT" in roles else roles[0]
+    if st.session_state.get("owner_role") not in roles:
+        st.session_state.owner_role = default_owner
+else:
+    st.error("No developer role is available. Account admin roles are hidden.")
 
 target = st.text_input("Target DB name", "YOUR_DB_NAME_WITH_YOUR_NAME", key="target_db")
 source = st.text_input("Clone from DB", "DEV", key="source_db")
-owner = st.selectbox("Owner role", roles, key="owner_role")
+owner = st.selectbox("Owner role", roles, key="owner_role") if roles else ""
 readonly = st.text_input("Read-only role", "read_only_role", key="readonly_role")
 
 sql = ""
 statements = []
 names = None
-try:
-    names = validate_names(target, source, owner, readonly)
-    statements = build_statements(target, source, owner, readonly)
-    sql = build_clone_script(target, source, owner, readonly)
-except IdentifierError as exc:
-    st.error(str(exc))
+if roles:
+    try:
+        names = validate_names(target, source, owner, readonly)
+        statements = build_statements(target, source, owner, readonly)
+        sql = build_clone_script(target, source, owner, readonly)
+    except IdentifierError as exc:
+        st.error(str(exc))
 
 if names is not None:
     existing_owner = st.session_state.databases.get(names[0])

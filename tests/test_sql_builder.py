@@ -1,6 +1,6 @@
 import pytest
 
-from sql_builder import IdentifierError, build_clone_script, build_statements
+from sql_builder import IdentifierError, build_clone_script, build_statements, developer_roles
 
 
 def script() -> str:
@@ -25,6 +25,31 @@ def test_rejects_unsafe_names():
         build_clone_script("", "DEV", "DEVELOPMENT", "RO")
     with pytest.raises(IdentifierError):
         build_clone_script("my db", "DEV", "DEVELOPMENT", "RO")
+    for admin_role in (
+        "ACCOUNTADMIN",
+        "securityadmin",
+        "SYSADMIN",
+        "USERADMIN",
+        "ORGADMIN",
+        "PUBLIC",
+    ):
+        with pytest.raises(IdentifierError):
+            build_clone_script("TARGET_DB", "DEV", admin_role, "RO")
+
+
+def test_hides_admin_owner_roles():
+    assert developer_roles(
+        [
+            "ORGADMIN",
+            "ACCOUNTADMIN",
+            "SECURITYADMIN",
+            "USERADMIN",
+            "SYSADMIN",
+            "PUBLIC",
+            "DEVELOPMENT",
+            "SNOWFLAKE_LEARNING_ROLE",
+        ]
+    ) == ["DEVELOPMENT", "SNOWFLAKE_LEARNING_ROLE"]
 
 
 def test_drop_then_clone():
@@ -37,52 +62,95 @@ def test_drop_then_clone():
     assert "DROP DATABASE IF EXISTS DEV" not in "\n".join(statements)
 
 
-def test_ownership_revoke_and_future():
+OWNER_TYPES = (
+    "SCHEMAS",
+    "TABLES",
+    "VIEWS",
+    "MATERIALIZED VIEWS",
+    "SEMANTIC VIEWS",
+    "FILE FORMATS",
+    "FUNCTIONS",
+    "PROCEDURES",
+    "EXTERNAL TABLES",
+    "DYNAMIC TABLES",
+    "EVENT TABLES",
+    "ICEBERG TABLES",
+    "STAGES",
+    "SEQUENCES",
+    "STREAMS",
+    "TASKS",
+    "ALERTS",
+)
+OWNER_ALL_ONLY_TYPES = ("ROW ACCESS POLICIES",)
+
+
+def test_ownership_copy_and_future():
     sql = script()
+    database = "YOUR_DB_NAME_WITH_YOUR_NAME"
     assert (
-        "GRANT OWNERSHIP ON DATABASE YOUR_DB_NAME_WITH_YOUR_NAME "
-        "TO ROLE DEVELOPMENT REVOKE CURRENT GRANTS;"
+        f"GRANT OWNERSHIP ON DATABASE {database} "
+        "TO ROLE DEVELOPMENT COPY CURRENT GRANTS;"
     ) in sql
-    assert (
-        "GRANT OWNERSHIP ON ALL SCHEMAS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME "
-        "TO ROLE DEVELOPMENT REVOKE CURRENT GRANTS;"
-    ) in sql
-    assert (
-        "GRANT OWNERSHIP ON FUTURE TABLES IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME "
-        "TO ROLE DEVELOPMENT;"
-    ) in sql
-    assert "GRANT OWNERSHIP ON ALL PIPES" not in sql
-    assert "GRANT OWNERSHIP ON FUTURE PIPES" not in sql
-    assert "COPY CURRENT GRANTS" not in sql
+    all_lines = [
+        line for line in sql.splitlines() if line.startswith("GRANT OWNERSHIP ON ALL ")
+    ]
+    future_lines = [
+        line for line in sql.splitlines() if line.startswith("GRANT OWNERSHIP ON FUTURE ")
+    ]
+    assert all_lines == [
+        f"GRANT OWNERSHIP ON ALL {object_type} IN DATABASE {database} "
+        "TO ROLE DEVELOPMENT COPY CURRENT GRANTS;"
+        for object_type in OWNER_TYPES + OWNER_ALL_ONLY_TYPES
+    ]
+    assert future_lines == [
+        f"GRANT OWNERSHIP ON FUTURE {object_type} IN DATABASE {database} "
+        f"TO ROLE DEVELOPMENT;"
+        for object_type in OWNER_TYPES
+    ]
+    for omitted in ("PIPES", "TAGS", "MASKING POLICIES", "EXTERNAL FUNCTIONS"):
+        assert f"GRANT OWNERSHIP ON ALL {omitted}" not in sql
+        assert f"GRANT OWNERSHIP ON FUTURE {omitted}" not in sql
+    assert "GRANT OWNERSHIP ON FUTURE ROW ACCESS POLICIES" not in sql
+    assert "REVOKE CURRENT GRANTS" not in sql
     assert "GRANT ALL" not in sql
-    for line in sql.splitlines():
-        if line.startswith("GRANT OWNERSHIP ON FUTURE"):
-            assert "REVOKE CURRENT GRANTS" not in line
-        if line.startswith("GRANT OWNERSHIP ON ALL") or line.startswith("GRANT OWNERSHIP ON DATABASE"):
-            assert "REVOKE CURRENT GRANTS" in line
 
 
 def test_readonly_privileges():
     sql = script()
-    assert "CREATE ROLE IF NOT EXISTS READ_ONLY_ROLE;" in sql
-    assert "GRANT USAGE ON DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
-    assert "GRANT SELECT ON ALL TABLES IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
-    assert "GRANT SELECT ON FUTURE STREAMS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
-    assert "GRANT READ ON ALL STAGES IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
-    assert "GRANT MONITOR ON ALL TASKS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
-    assert "GRANT MONITOR ON ALL PIPES" not in sql
-    assert "GRANT MONITOR ON FUTURE PIPES" not in sql
-    assert "GRANT USAGE ON ALL FUNCTIONS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;" in sql
     readonly_lines = [
         line
         for line in sql.splitlines()
         if line.startswith("GRANT ") and "TO ROLE READ_ONLY_ROLE" in line
     ]
-    for line in readonly_lines:
-        for word in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "ALL PRIVILEGES", "WRITE", "OPERATE"):
-            assert word not in line
-        assert "PROCEDURE" not in line
-        assert "SEQUENCE" not in line
+    assert readonly_lines == [
+        "GRANT USAGE ON DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;",
+        "GRANT USAGE ON ALL SCHEMAS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;",
+        "GRANT SELECT ON ALL TABLES IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;",
+        "GRANT SELECT ON ALL VIEWS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;",
+        "GRANT SELECT ON ALL MATERIALIZED VIEWS IN DATABASE YOUR_DB_NAME_WITH_YOUR_NAME TO ROLE READ_ONLY_ROLE;",
+    ]
+    assert "CREATE ROLE IF NOT EXISTS READ_ONLY_ROLE;" in sql
+    readonly_sql = "\n".join(readonly_lines)
+    for token in (
+        "FUTURE",
+        "ICEBERG",
+        "EVENT",
+        "STREAM",
+        "STAGE",
+        "FUNCTION",
+        "TASK",
+        "FILE FORMAT",
+        "PIPE",
+        "ALERT",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "TRUNCATE",
+        "ALL PRIVILEGES",
+        "WRITE",
+        "OPERATE",
+    ):
+        assert token not in readonly_sql
     assert "TO ROLE PUBLIC" not in sql
 
 
