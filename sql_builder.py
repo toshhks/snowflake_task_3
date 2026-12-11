@@ -8,29 +8,44 @@ class IdentifierError(ValueError):
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 _SYSTEM_DATABASES = frozenset({"SNOWFLAKE", "SNOWFLAKE_SAMPLE_DATA"})
+_ADMIN_ROLES = frozenset(
+    {
+        "ACCOUNTADMIN",
+        "SECURITYADMIN",
+        "SYSADMIN",
+        "USERADMIN",
+        "ORGADMIN",
+        "PUBLIC",
+    }
+)
+# ALL and FUTURE ownership. Snowflake documents these plurals for future ownership.
+# Schemas are granted in a database: future schemas are not an in-schema grant.
 _OWNERSHIP_TYPES = (
     "SCHEMAS",
     "TABLES",
+    "VIEWS",
+    "MATERIALIZED VIEWS",
+    "SEMANTIC VIEWS",
+    "FILE FORMATS",
+    "FUNCTIONS",
+    "PROCEDURES",
     "EXTERNAL TABLES",
     "DYNAMIC TABLES",
     "EVENT TABLES",
     "ICEBERG TABLES",
-    "VIEWS",
-    "MATERIALIZED VIEWS",
     "STAGES",
-    "FILE FORMATS",
     "SEQUENCES",
     "STREAMS",
     "TASKS",
-    "FUNCTIONS",
-    "PROCEDURES",
-    # Snowflake rejects GRANT OWNERSHIP ON ALL PIPES: bulk grant on pipes is restricted.
-    # Pipe ownership stays with the source owner. The read-only role still does not get OPERATE.
     "ALERTS",
-    "MASKING POLICIES",
-    "ROW ACCESS POLICIES",
-    "TAGS",
 )
+# Bulk ownership is allowed. Future ownership is not documented for this type.
+_OWNERSHIP_ALL_ONLY_TYPES = ("ROW ACCESS POLICIES",)
+
+
+def developer_roles(roles: list[str]) -> list[str]:
+    """Roles a developer can pick as the clone owner."""
+    return [role for role in roles if role.upper() not in _ADMIN_ROLES]
 
 
 def normalize_identifier(value: str, label: str) -> str:
@@ -50,6 +65,10 @@ def validate_names(
     source_name = normalize_identifier(source, "Source database")
     owner_name = normalize_identifier(owner, "Owner role")
     readonly_name = normalize_identifier(readonly, "Read-only role")
+    if owner_name in _ADMIN_ROLES:
+        raise IdentifierError(
+            f"{owner_name} cannot be the clone owner. Pick a developer role."
+        )
     if target_name == source_name:
         raise IdentifierError(
             "Target database must be different from the source database."
@@ -72,24 +91,24 @@ def ownership_statements(target_name: str, owner_name: str) -> list[Statement]:
         Statement(
             sql=(
                 f"GRANT OWNERSHIP ON DATABASE {target_name} "
-                f"TO ROLE {owner_name} REVOKE CURRENT GRANTS"
+                f"TO ROLE {owner_name} COPY CURRENT GRANTS"
             ),
             reason=(
                 "The clone is owned by the connection role. "
-                "Hand the database to the owner role and revoke grants already issued on it."
+                "Hand the database to the owner role and keep grants already issued on it."
             ),
         )
     ]
-    for object_type in _OWNERSHIP_TYPES:
+    for object_type in _OWNERSHIP_TYPES + _OWNERSHIP_ALL_ONLY_TYPES:
         statements.append(
             Statement(
                 sql=(
                     f"GRANT OWNERSHIP ON ALL {object_type} IN DATABASE {target_name} "
-                    f"TO ROLE {owner_name} REVOKE CURRENT GRANTS"
+                    f"TO ROLE {owner_name} COPY CURRENT GRANTS"
                 ),
                 reason=(
                     f"Cloned {object_type.lower()} keep the source owner and the source grants. "
-                    "Transfer ownership and revoke those copied grants."
+                    "Transfer ownership and keep those grants so existing roles continue to work."
                 ),
             )
         )
@@ -108,32 +127,6 @@ def ownership_statements(target_name: str, owner_name: str) -> list[Statement]:
         )
     return statements
 
-def _grant_all_and_future(
-    target_name: str,
-    role_name: str,
-    privilege: str,
-    object_type: str,
-    existing_reason: str,
-    future_reason: str,
-) -> list[Statement]:
-    return [
-        Statement(
-            sql=(
-                f"GRANT {privilege} ON ALL {object_type} IN DATABASE {target_name} "
-                f"TO ROLE {role_name}"
-            ),
-            reason=existing_reason,
-        ),
-        Statement(
-            sql=(
-                f"GRANT {privilege} ON FUTURE {object_type} IN DATABASE {target_name} "
-                f"TO ROLE {role_name}"
-            ),
-            reason=future_reason,
-        ),
-    ]
-
-
 def readonly_statements(target_name: str, readonly_name: str) -> list[Statement]:
     statements = [
         Statement(
@@ -147,91 +140,29 @@ def readonly_statements(target_name: str, readonly_name: str) -> list[Statement]
         Statement(
             sql=f"GRANT USAGE ON DATABASE {target_name} TO ROLE {readonly_name}",
             reason=(
-                "USAGE on the database lets the read-only role resolve the database. "
+                "USAGE on the database lets an analyst resolve the database. "
                 "SELECT on a table does not grant this."
             ),
         ),
+        Statement(
+            sql=f"GRANT USAGE ON ALL SCHEMAS IN DATABASE {target_name} TO ROLE {readonly_name}",
+            reason=(
+                "USAGE on each existing schema lets an analyst resolve objects in that schema. "
+                "SELECT on a table does not include schema USAGE."
+            ),
+        ),
     ]
-    statements.extend(
-        _grant_all_and_future(
-            target_name,
-            readonly_name,
-            "USAGE",
-            "SCHEMAS",
-            "USAGE on each existing schema lets the read-only role resolve objects in that schema. SELECT on a table does not include schema USAGE.",
-            "The same schema USAGE for schemas created after this clone.",
-        )
-    )
-    select_types = (
-        "TABLES",
-        "VIEWS",
-        "MATERIALIZED VIEWS",
-        "EXTERNAL TABLES",
-        "DYNAMIC TABLES",
-        "EVENT TABLES",
-        "ICEBERG TABLES",
-    )
-    for object_type in select_types:
-        statements.extend(
-            _grant_all_and_future(
-                target_name,
-                readonly_name,
-                "SELECT",
-                object_type,
-                f"SELECT is the read privilege on existing {object_type.lower()}. It does not grant INSERT, UPDATE, DELETE, or TRUNCATE.",
-                f"The same SELECT for {object_type.lower()} created after this clone.",
-            )
-        )
-    statements.extend(
-        _grant_all_and_future(
-            target_name,
-            readonly_name,
-            "SELECT",
-            "STREAMS",
-            "SELECT lets the role inspect existing streams. Reading a stream does not consume it. Only DML consumes a stream, and this role has no DML.",
-            "The same SELECT for streams created after this clone.",
-        )
-    )
-    statements.extend(
-        _grant_all_and_future(
-            target_name,
-            readonly_name,
-            "USAGE",
-            "FUNCTIONS",
-            "USAGE lets the role call existing UDFs from queries and views. Procedures are excluded: USAGE on a procedure is CALL and can change data.",
-            "The same function USAGE for functions created after this clone.",
-        )
-    )
-    statements.extend(
-        _grant_all_and_future(
-            target_name,
-            readonly_name,
-            "USAGE",
-            "FILE FORMATS",
-            "USAGE lets the role reference an existing file format in a statement. It does not grant write access.",
-            "The same file format USAGE for formats created after this clone.",
-        )
-    )
-    statements.extend(
-        _grant_all_and_future(
-            target_name,
-            readonly_name,
-            "READ",
-            "STAGES",
-            "READ lets the role read files from existing stages. WRITE is not granted.",
-            "The same stage READ for stages created after this clone.",
-        )
-    )
-    # Bulk grants on pipes are restricted, including MONITOR, so pipes are omitted here.
-    for object_type in ("TASKS", "DYNAMIC TABLES"):
-        statements.extend(
-            _grant_all_and_future(
-                target_name,
-                readonly_name,
-                "MONITOR",
-                object_type,
-                f"MONITOR lets the role see state and history of existing {object_type.lower()}. OPERATE is not granted, so the role cannot resume, pause, or refresh them.",
-                f"The same MONITOR for {object_type.lower()} created after this clone.",
+    for object_type in ("TABLES", "VIEWS", "MATERIALIZED VIEWS"):
+        statements.append(
+            Statement(
+                sql=(
+                    f"GRANT SELECT ON ALL {object_type} IN DATABASE {target_name} "
+                    f"TO ROLE {readonly_name}"
+                ),
+                reason=(
+                    f"SELECT lets an analyst read existing {object_type.lower()}. "
+                    "It does not grant INSERT, UPDATE, DELETE, or TRUNCATE."
+                ),
             )
         )
     return statements
