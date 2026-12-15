@@ -2,6 +2,7 @@ import streamlit as st
 
 from snowflake_client import PreflightError, connect, execute_statements, list_databases, list_roles
 from sql_builder import (
+    READ_ONLY_ROLE,
     IdentifierError,
     build_clone_script,
     build_statements,
@@ -61,24 +62,15 @@ if roles:
     default_owner = "DEVELOPMENT" if "DEVELOPMENT" in roles else roles[0]
     if st.session_state.get("owner_role") not in roles:
         st.session_state.owner_role = default_owner
-    if "READ_ONLY_ROLE" in roles:
-        default_readonly = "READ_ONLY_ROLE"
-    elif len(roles) > 1:
-        default_readonly = next(
-            (role for role in roles if role != st.session_state.owner_role),
-            roles[0],
-        )
-    else:
-        default_readonly = roles[0]
-    if st.session_state.get("readonly_role") not in roles:
-        st.session_state.readonly_role = default_readonly
 else:
     st.error("No developer role is available. Account admin roles are hidden.")
 
 target = st.text_input("Target DB name", "YOUR_DB_NAME_WITH_YOUR_NAME", key="target_db")
 source = st.text_input("Clone from DB", "DEV", key="source_db")
 owner = st.selectbox("Owner role", roles, key="owner_role") if roles else ""
-readonly = st.selectbox("Read-only role", roles, key="readonly_role") if roles else ""
+readonly = READ_ONLY_ROLE
+st.session_state.readonly_role = READ_ONLY_ROLE
+st.text_input("Read-only role", key="readonly_role")
 
 sql = ""
 statements = []

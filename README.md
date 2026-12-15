@@ -20,7 +20,7 @@ SNOWFLAKE_ROLE=ACCOUNTADMIN
 SNOWFLAKE_WAREHOUSE=COMPUTE_WH
 ```
 
-`SNOWFLAKE_ACCOUNT` is the account identifier only, for example `ORG-ACCOUNT`. Do not include `https://` or `.snowflakecomputing.com`. The connection role needs `CREATE DATABASE` and `MANAGE GRANTS`. `ACCOUNTADMIN` has both, so it stays in `.env`. The form does not offer it as the clone owner or the read-only role.
+`SNOWFLAKE_ACCOUNT` is the account identifier only, for example `ORG-ACCOUNT`. Do not include `https://` or `.snowflakecomputing.com`. The connection role needs `CREATE DATABASE` and `MANAGE GRANTS`. `ACCOUNTADMIN` has both, so it stays in `.env`. The form does not offer it as the clone owner.
 
 ```bash
 streamlit run app.py
@@ -53,7 +53,7 @@ The script uses `INCLUDE INTERNAL STAGES`, then `GRANT OWNERSHIP ON ALL STAGES .
 
 ## Owner role
 
-The script does not create the owner role. Pick a developer role that already exists. The form hides `ACCOUNTADMIN`, `SECURITYADMIN`, `SYSADMIN`, `USERADMIN`, `ORGADMIN`, and `PUBLIC`.
+The script does not create the owner role. Pick a developer role that already exists. The form hides `ACCOUNTADMIN`, `SECURITYADMIN`, `SYSADMIN`, `USERADMIN`, `ORGADMIN`, `PUBLIC`, and `READ_ONLY_ROLE`.
 
 `GRANT OWNERSHIP ON DATABASE ... COPY CURRENT GRANTS` hands the new database to that role and keeps grants already issued on it. The connection role owns the database immediately after `CLONE`.
 
@@ -63,7 +63,7 @@ There is no future ownership grant for the owner role. An object created later b
 
 ## Read-only role
 
-The read-only role is for an analyst or a business user who wants to look at the data developers put in the clone. It must already exist, the same way as a loader role would. The script never creates it.
+The read-only role is fixed as `READ_ONLY_ROLE`. The form shows that name and does not let the user pick another role. The role must already exist on the account, the same way a loader role would. The script never creates it.
 
 `USAGE` on the database lets the role resolve the database. `SELECT` on a table does not include it.
 

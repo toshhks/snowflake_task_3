@@ -1,6 +1,12 @@
 import pytest
 
-from sql_builder import IdentifierError, build_clone_script, build_statements, developer_roles
+from sql_builder import (
+    READ_ONLY_ROLE,
+    IdentifierError,
+    build_clone_script,
+    build_statements,
+    developer_roles,
+)
 
 
 def script() -> str:
@@ -8,7 +14,7 @@ def script() -> str:
         "YOUR_DB_NAME_WITH_YOUR_NAME",
         "dev",
         "development",
-        "read_only_role",
+        READ_ONLY_ROLE,
     )
 
 
@@ -39,6 +45,8 @@ def test_rejects_unsafe_names():
             build_clone_script("TARGET_DB", "DEV", "DEVELOPMENT", admin_role)
     with pytest.raises(IdentifierError, match="must be different"):
         build_clone_script("TARGET_DB", "DEV", "DEVELOPMENT", "development")
+    with pytest.raises(IdentifierError, match="must be different"):
+        build_clone_script("TARGET_DB", "DEV", READ_ONLY_ROLE, READ_ONLY_ROLE)
 
 
 def test_hides_admin_owner_roles():
@@ -50,6 +58,7 @@ def test_hides_admin_owner_roles():
             "USERADMIN",
             "SYSADMIN",
             "PUBLIC",
+            "READ_ONLY_ROLE",
             "DEVELOPMENT",
             "SNOWFLAKE_LEARNING_ROLE",
         ]
@@ -59,7 +68,7 @@ def test_hides_admin_owner_roles():
 def test_drop_then_clone():
     statements = [
         item.sql
-        for item in build_statements("TARGET_DB", "DEV", "DEVELOPMENT", "READ_ONLY_ROLE")
+        for item in build_statements("TARGET_DB", "DEV", "DEVELOPMENT", READ_ONLY_ROLE)
     ]
     assert statements[0] == "DROP DATABASE IF EXISTS TARGET_DB"
     assert (
@@ -71,9 +80,7 @@ def test_drop_then_clone():
         item.sql
         == "GRANT OWNERSHIP ON ALL STAGES IN DATABASE TARGET_DB "
         "TO ROLE DEVELOPMENT COPY CURRENT GRANTS"
-        for item in build_statements(
-            "TARGET_DB", "DEV", "DEVELOPMENT", "READ_ONLY_ROLE"
-        )
+        for item in build_statements("TARGET_DB", "DEV", "DEVELOPMENT", READ_ONLY_ROLE)
     )
 
 
