@@ -61,13 +61,24 @@ if roles:
     default_owner = "DEVELOPMENT" if "DEVELOPMENT" in roles else roles[0]
     if st.session_state.get("owner_role") not in roles:
         st.session_state.owner_role = default_owner
+    if "READ_ONLY_ROLE" in roles:
+        default_readonly = "READ_ONLY_ROLE"
+    elif len(roles) > 1:
+        default_readonly = next(
+            (role for role in roles if role != st.session_state.owner_role),
+            roles[0],
+        )
+    else:
+        default_readonly = roles[0]
+    if st.session_state.get("readonly_role") not in roles:
+        st.session_state.readonly_role = default_readonly
 else:
     st.error("No developer role is available. Account admin roles are hidden.")
 
 target = st.text_input("Target DB name", "YOUR_DB_NAME_WITH_YOUR_NAME", key="target_db")
 source = st.text_input("Clone from DB", "DEV", key="source_db")
 owner = st.selectbox("Owner role", roles, key="owner_role") if roles else ""
-readonly = st.text_input("Read-only role", "read_only_role", key="readonly_role")
+readonly = st.selectbox("Read-only role", roles, key="readonly_role") if roles else ""
 
 sql = ""
 statements = []
@@ -102,7 +113,9 @@ if st.button("Execute SQL", disabled=not confirmed or not sql):
     try:
         conn = connect()
         try:
-            results = execute_statements(conn, statements, names[1], names[2])
+            results = execute_statements(
+                conn, statements, names[1], names[2], names[3]
+            )
         finally:
             conn.close()
     except PreflightError as exc:

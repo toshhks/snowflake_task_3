@@ -18,33 +18,21 @@ _ADMIN_ROLES = frozenset(
         "PUBLIC",
     }
 )
-# ALL and FUTURE ownership. Snowflake documents these plurals for future ownership.
-# Schemas are granted in a database: future schemas are not an in-schema grant.
+# Current ownership only. Objects created later by this role are owned by it already.
 _OWNERSHIP_TYPES = (
     "SCHEMAS",
     "TABLES",
     "VIEWS",
-    "MATERIALIZED VIEWS",
     "SEMANTIC VIEWS",
     "FILE FORMATS",
     "FUNCTIONS",
     "PROCEDURES",
-    "EXTERNAL TABLES",
-    "DYNAMIC TABLES",
-    "EVENT TABLES",
-    "ICEBERG TABLES",
     "STAGES",
-    "SEQUENCES",
-    "STREAMS",
-    "TASKS",
-    "ALERTS",
 )
-# Bulk ownership is allowed. Future ownership is not documented for this type.
-_OWNERSHIP_ALL_ONLY_TYPES = ("ROW ACCESS POLICIES",)
 
 
 def developer_roles(roles: list[str]) -> list[str]:
-    """Roles a developer can pick as the clone owner."""
+    """Roles a developer can pick as the clone owner or read-only role."""
     return [role for role in roles if role.upper() not in _ADMIN_ROLES]
 
 
@@ -69,6 +57,14 @@ def validate_names(
         raise IdentifierError(
             f"{owner_name} cannot be the clone owner. Pick a developer role."
         )
+    if readonly_name in _ADMIN_ROLES:
+        raise IdentifierError(
+            f"{readonly_name} cannot be the read-only role. Pick a developer role."
+        )
+    if owner_name == readonly_name:
+        raise IdentifierError(
+            "Owner role and Read-only role must be different."
+        )
     if target_name == source_name:
         raise IdentifierError(
             "Target database must be different from the source database."
@@ -83,89 +79,52 @@ def validate_names(
 @dataclass(frozen=True)
 class Statement:
     sql: str
-    reason: str
 
 
 def ownership_statements(target_name: str, owner_name: str) -> list[Statement]:
     statements = [
         Statement(
-            sql=(
-                f"GRANT OWNERSHIP ON DATABASE {target_name} "
-                f"TO ROLE {owner_name} COPY CURRENT GRANTS"
-            ),
-            reason=(
-                "The clone is owned by the connection role. "
-                "Hand the database to the owner role and keep grants already issued on it."
-            ),
+            f"GRANT OWNERSHIP ON DATABASE {target_name} "
+            f"TO ROLE {owner_name} COPY CURRENT GRANTS"
         )
     ]
-    for object_type in _OWNERSHIP_TYPES + _OWNERSHIP_ALL_ONLY_TYPES:
-        statements.append(
-            Statement(
-                sql=(
-                    f"GRANT OWNERSHIP ON ALL {object_type} IN DATABASE {target_name} "
-                    f"TO ROLE {owner_name} COPY CURRENT GRANTS"
-                ),
-                reason=(
-                    f"Cloned {object_type.lower()} keep the source owner and the source grants. "
-                    "Transfer ownership and keep those grants so existing roles continue to work."
-                ),
-            )
-        )
     for object_type in _OWNERSHIP_TYPES:
         statements.append(
             Statement(
-                sql=(
-                    f"GRANT OWNERSHIP ON FUTURE {object_type} IN DATABASE {target_name} "
-                    f"TO ROLE {owner_name}"
-                ),
-                reason=(
-                    f"FUTURE ownership does not change existing {object_type.lower()}. "
-                    "An object created later by another role is assigned to the owner role."
-                ),
+                f"GRANT OWNERSHIP ON ALL {object_type} IN DATABASE {target_name} "
+                f"TO ROLE {owner_name} COPY CURRENT GRANTS"
             )
         )
     return statements
 
+
 def readonly_statements(target_name: str, readonly_name: str) -> list[Statement]:
     statements = [
+        Statement(f"GRANT USAGE ON DATABASE {target_name} TO ROLE {readonly_name}"),
         Statement(
-            sql=f"CREATE ROLE IF NOT EXISTS {readonly_name}",
-            reason=(
-                "Create the read-only role when it is missing. "
-                "The grants below would fail if the role did not exist. "
-                "The owner role is not created here."
-            ),
+            f"GRANT USAGE ON ALL SCHEMAS IN DATABASE {target_name} "
+            f"TO ROLE {readonly_name}"
         ),
         Statement(
-            sql=f"GRANT USAGE ON DATABASE {target_name} TO ROLE {readonly_name}",
-            reason=(
-                "USAGE on the database lets an analyst resolve the database. "
-                "SELECT on a table does not grant this."
-            ),
-        ),
-        Statement(
-            sql=f"GRANT USAGE ON ALL SCHEMAS IN DATABASE {target_name} TO ROLE {readonly_name}",
-            reason=(
-                "USAGE on each existing schema lets an analyst resolve objects in that schema. "
-                "SELECT on a table does not include schema USAGE."
-            ),
+            f"GRANT USAGE ON FUTURE SCHEMAS IN DATABASE {target_name} "
+            f"TO ROLE {readonly_name}"
         ),
     ]
-    for object_type in ("TABLES", "VIEWS", "MATERIALIZED VIEWS"):
+    for object_type in ("TABLES", "VIEWS"):
         statements.append(
             Statement(
-                sql=(
-                    f"GRANT SELECT ON ALL {object_type} IN DATABASE {target_name} "
-                    f"TO ROLE {readonly_name}"
-                ),
-                reason=(
-                    f"SELECT lets an analyst read existing {object_type.lower()}. "
-                    "It does not grant INSERT, UPDATE, DELETE, or TRUNCATE."
-                ),
+                f"GRANT SELECT ON ALL {object_type} IN DATABASE {target_name} "
+                f"TO ROLE {readonly_name}"
+            )
+        )
+        statements.append(
+            Statement(
+                f"GRANT SELECT ON FUTURE {object_type} IN DATABASE {target_name} "
+                f"TO ROLE {readonly_name}"
             )
         )
     return statements
+
 
 def build_statements(
     target: str,
@@ -177,30 +136,20 @@ def build_statements(
         target, source, owner, readonly
     )
     statements = [
+        Statement(f"DROP DATABASE IF EXISTS {target_name}"),
         Statement(
-            sql=f"DROP DATABASE IF EXISTS {target_name}",
-            reason=(
-                "The personal clone is recreated. IF EXISTS is safe when the database "
-                "is not there yet. This statement does not drop the source database."
-            ),
-        ),
-        Statement(
-            sql=f"CREATE DATABASE {target_name} CLONE {source_name}",
-            reason=(
-                "Zero-copy clone. Grants on the database itself are not copied, and "
-                "child objects keep the source owner. Access is rebuilt by the following statements."
-            ),
+            f"CREATE DATABASE {target_name} CLONE {source_name} "
+            "INCLUDE INTERNAL STAGES"
         ),
     ]
     statements.extend(ownership_statements(target_name, owner_name))
     statements.extend(readonly_statements(target_name, readonly_name))
     return statements
 
+
 def render_sql(statements: list[Statement]) -> str:
     lines: list[str] = []
     for statement in statements:
-        if statement.reason:
-            lines.append(f"-- {statement.reason}")
         sql = statement.sql.strip()
         if not sql.endswith(";"):
             sql += ";"
