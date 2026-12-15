@@ -55,15 +55,20 @@ def list_databases(conn) -> dict[str, str]:
     return {str(row["name"]).upper(): str(row["owner"]) for row in rows}
 
 
-def preflight(conn, source: str, owner: str) -> None:
+def preflight(conn, source: str, owner: str, readonly: str) -> None:
     databases = list_databases(conn)
     if source.upper() not in databases:
         raise PreflightError(
             f"Source database {source} does not exist. Nothing was dropped."
         )
-    if owner.upper() not in list_roles(conn):
+    roles = list_roles(conn)
+    if owner.upper() not in roles:
         raise PreflightError(
             f"Owner role {owner} does not exist. Nothing was dropped."
+        )
+    if readonly.upper() not in roles:
+        raise PreflightError(
+            f"Read-only role {readonly} does not exist. Nothing was dropped."
         )
 
 
@@ -94,8 +99,9 @@ def execute_statements(
     statements: list[Statement],
     source: str,
     owner: str,
+    readonly: str,
 ) -> list[StepResult]:
-    preflight(conn, source, owner)
+    preflight(conn, source, owner, readonly)
     results: list[StepResult] = []
     for statement in statements:
         try:
