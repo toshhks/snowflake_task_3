@@ -18,6 +18,8 @@ _ADMIN_ROLES = frozenset(
         "PUBLIC",
     }
 )
+# Fixed analyst role. The app does not let the user pick another name.
+READ_ONLY_ROLE = "READ_ONLY_ROLE"
 # Current ownership only. Objects created later by this role are owned by it already.
 _OWNERSHIP_TYPES = (
     "SCHEMAS",
@@ -32,8 +34,9 @@ _OWNERSHIP_TYPES = (
 
 
 def developer_roles(roles: list[str]) -> list[str]:
-    """Roles a developer can pick as the clone owner or read-only role."""
-    return [role for role in roles if role.upper() not in _ADMIN_ROLES]
+    """Roles a developer can pick as the clone owner."""
+    blocked = _ADMIN_ROLES | {READ_ONLY_ROLE}
+    return [role for role in roles if role.upper() not in blocked]
 
 
 def normalize_identifier(value: str, label: str) -> str:
